@@ -21,6 +21,13 @@ import (
 // so it is refused before a request exists.
 var awsSNSHost = regexp.MustCompile(`^sns\.[a-z0-9-]+\.amazonaws\.com(\.cn)?$`)
 
+// awsSNSCertificateHost is the name the SNS signing certificate is actually
+// issued for. AWS publishes one certificate for the whole partition
+// (CN=sns.amazonaws.com, no regional SANs) while SigningCertURL is regional
+// (sns.<region>.amazonaws.com), so requiring the certificate to match the URL
+// host rejects every real SNS message.
+const awsSNSCertificateHost = "sns.amazonaws.com"
+
 const (
 	maxCertificateBytes = 64 << 10
 	certificateTTL      = 6 * time.Hour
@@ -182,14 +189,18 @@ func checkCertificate(certificate *x509.Certificate, rawURL string, now time.Tim
 	if now.Before(certificate.NotBefore) || now.After(certificate.NotAfter) {
 		return errors.New("sns: signing certificate is not valid now")
 	}
-	if len(certificate.DNSNames) > 0 {
-		if err := certificate.VerifyHostname(parsed.Hostname()); err != nil {
-			return errors.New("sns: signing certificate is not for the SigningCertURL host")
+	// The certificate is valid when it names the URL host (a regional
+	// certificate, if AWS ever publishes one) or the global SNS name AWS uses
+	// today. Either way it was fetched over TLS from the allowlisted host, and
+	// the signature it verifies covers TopicArn, which the topic allowlist pins.
+	accepts := func(name string) bool {
+		if len(certificate.DNSNames) > 0 {
+			return certificate.VerifyHostname(name) == nil
 		}
+		return certificate.Subject.CommonName == name
+	}
+	if accepts(parsed.Hostname()) || accepts(awsSNSCertificateHost) {
 		return nil
 	}
-	if certificate.Subject.CommonName != parsed.Hostname() {
-		return errors.New("sns: signing certificate is not for the SigningCertURL host")
-	}
-	return nil
+	return errors.New("sns: signing certificate is not for the SigningCertURL host")
 }
