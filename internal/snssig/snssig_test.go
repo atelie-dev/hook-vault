@@ -224,6 +224,40 @@ func TestVerifyRefusesForeignCertificateURLsBeforeFetching(t *testing.T) {
 	}
 }
 
+func TestAWSCertificatesAcceptTheGlobalSNSCertificate(t *testing.T) {
+	key := testRSAKey(t)
+	// What AWS publishes today: one certificate for sns.amazonaws.com, used by
+	// every regional endpoint the SigningCertURL names.
+	certificate := testCertificate(t, key, awsSNSCertificateHost)
+
+	cache := NewAWSCertificates()
+	cache.client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return response(http.StatusOK, pemOf(certificate)), nil
+	})}
+
+	got, err := cache.Certificate(context.Background(), testCertURL)
+	if err != nil {
+		t.Fatalf("regional URL with the global certificate: %v", err)
+	}
+	if !got.Equal(certificate) {
+		t.Fatal("cache returned a different certificate")
+	}
+}
+
+func TestAWSCertificatesRefuseACertificateForAnotherHost(t *testing.T) {
+	key := testRSAKey(t)
+	certificate := testCertificate(t, key, "evil.example.com")
+
+	cache := NewAWSCertificates()
+	cache.client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return response(http.StatusOK, pemOf(certificate)), nil
+	})}
+
+	if _, err := cache.Certificate(context.Background(), testCertURL); err == nil {
+		t.Fatal("a certificate for another host was accepted")
+	}
+}
+
 func TestAWSCertificatesCacheAndExpire(t *testing.T) {
 	key := testRSAKey(t)
 	certificate := testCertificate(t, key, "sns.us-east-1.amazonaws.com")
